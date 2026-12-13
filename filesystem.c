@@ -1,11 +1,14 @@
 /*
  * CS-149 File Management System
  *
- * Requirements implemented:
+ * Menu options:
  *   1. Create File: Create a file and store its metadata.
  *   2. Delete File: Remove a file and release its allocated blocks.
  *   3. Write File: Overwrite data in the file's allocated disk blocks.
  *   4. Read File: Retrieve and display previously stored data.
+ *   5. List Files: Display file names, sizes, and allocated disk blocks.
+ *   6. Disk Status: Show storage usage and the block map together.
+ *   0. Exit
  *
  * Storage model:
  *   - A simulated disk with 100 blocks of 64 bytes each.
@@ -13,6 +16,7 @@
  *   - Up to 32 files, each with a name of at most 31 bytes.
  *   - All data is kept in memory and is lost when the program exits.
  *   - Simulated file operations do not change the computer's real files.
+ *   - One Disk Status menu option (6) combines space usage and its bitmap.
  *
  * Compile: gcc -std=c11 -Wall -Wextra -Wpedantic -o filesystem filesystem.c
  * Run:     ./filesystem
@@ -210,8 +214,8 @@ static void create_file(void)
 
     start = find_contiguous(blocks);
     if (start == -1) {
-        printf("Error: cannot allocate %d contiguous blocks (%d total blocks free).\n",
-               blocks, free_block_count());
+        printf("Error: cannot allocate %d contiguous block%s (%d total blocks free).\n",
+               blocks, blocks == 1 ? "" : "s", free_block_count());
         return;
     }
 
@@ -310,9 +314,9 @@ static void write_file(void)
     }
 
     f->size = (int)input_length;
-    printf("Wrote %d bytes to '%s' (%d of %d allocated blocks contain data).\n",
-           f->size, f->name, (f->size + BLOCK_SIZE - 1) / BLOCK_SIZE,
-           f->num_blocks);
+    printf("Wrote %d byte%s to '%s' (%d of %d allocated blocks contain data).\n",
+           f->size, f->size == 1 ? "" : "s", f->name,
+           (f->size + BLOCK_SIZE - 1) / BLOCK_SIZE, f->num_blocks);
 }
 
 /* Requirement 4: Read File. */
@@ -336,7 +340,8 @@ static void read_file(void)
         return;
     }
 
-    printf("\n--- Contents of '%s' (%d bytes) ---\n", f->name, f->size);
+    printf("\n--- Contents of '%s' (%d byte%s) ---\n",
+           f->name, f->size, f->size == 1 ? "" : "s");
     int remaining = f->size;
     for (int b = 0; remaining > 0; b++) {
         int chunk = remaining < BLOCK_SIZE ? remaining : BLOCK_SIZE;
@@ -344,6 +349,105 @@ static void read_file(void)
         remaining -= chunk;
     }
     printf("\n--- End of file ---\n");
+}
+
+/* Requirement 5: List Files, including sizes and contiguous block ranges. */
+static void list_files(void)
+{
+    int count = 0;
+    int allocated_blocks = 0;
+
+    printf("\n--- File Directory ---\n");
+    printf("%-31s %10s %10s %13s %12s\n",
+           "Name", "Size (B)", "Blocks", "Block range", "Capacity (B)");
+    printf("-------------------------------------------------------------------------------\n");
+
+    for (int i = 0; i < MAX_FILES; i++) {
+        if (!file_table[i].in_use)
+            continue;
+
+        const FileEntry *f = &file_table[i];
+        char range[24];
+        snprintf(range, sizeof range, "%d-%d", f->start_block,
+                 f->start_block + f->num_blocks - 1);
+        printf("%-31s %10d %10d %13s %12d\n",
+               f->name, f->size, f->num_blocks, range,
+               f->num_blocks * BLOCK_SIZE);
+        allocated_blocks += f->num_blocks;
+        count++;
+    }
+
+    if (count == 0)
+        printf("(No files have been created.)\n");
+
+    printf("-------------------------------------------------------------------------------\n");
+    printf("Files: %d/%d | Allocated: %d blocks | Free: %d blocks\n",
+           count, MAX_FILES, allocated_blocks, free_block_count());
+}
+
+/* Disk Status: Show reserved space and the free-space bitmap together. */
+static void disk_status(void)
+{
+    const int bar_width = 30;
+    int free_blocks = free_block_count();
+    int reserved_blocks = NUM_BLOCKS - free_blocks;
+    int reserved_percent = reserved_blocks * 100 / NUM_BLOCKS;
+    int data_bytes = 0;
+    int file_count = 0;
+
+    for (int i = 0; i < MAX_FILES; i++) {
+        if (file_table[i].in_use) {
+            file_count++;
+            data_bytes += file_table[i].size;
+        }
+    }
+
+    printf("\n========== DISK SPACE OVERVIEW ==========\n");
+    printf("This is a simulated disk, not your computer's real storage.\n\n");
+    printf("TOTAL CAPACITY : %d bytes (%d blocks of %d bytes)\n",
+           MAX_DATA, NUM_BLOCKS, BLOCK_SIZE);
+    printf("RESERVED SPACE : %d blocks = %d bytes (%d%%)\n",
+           reserved_blocks, reserved_blocks * BLOCK_SIZE, reserved_percent);
+    printf("AVAILABLE SPACE: %d blocks = %d bytes (%d%%)\n",
+           free_blocks, free_blocks * BLOCK_SIZE, 100 - reserved_percent);
+    printf("DATA WRITTEN   : %d bytes across %d file%s\n\n",
+           data_bytes, file_count, file_count == 1 ? "" : "s");
+
+    printf("Storage bar (# = reserved, - = available):\n  [");
+    for (int i = 0; i < bar_width; i++)
+        putchar(i < (reserved_blocks * bar_width + NUM_BLOCKS - 1) /
+                    NUM_BLOCKS ? '#' : '-');
+    printf("] %d%% reserved\n", reserved_percent);
+
+    printf("\nFILES RESERVING SPACE\n");
+    if (file_count == 0) {
+        printf("  No files yet. All space is available.\n");
+    } else {
+        for (int i = 0; i < MAX_FILES; i++) {
+            const FileEntry *f = &file_table[i];
+            if (!f->in_use)
+                continue;
+            printf("  - %s: %d block%s (%d bytes) reserved; %d bytes written\n",
+                   f->name, f->num_blocks, f->num_blocks == 1 ? "" : "s",
+                   f->num_blocks * BLOCK_SIZE, f->size);
+        }
+    }
+
+    printf("\nHOW TO READ THIS\n");
+    printf("  - Each block is a small 64-byte storage slot.\n");
+    printf("  - Creating a file reserves blocks, even if the file is empty.\n");
+    printf("  - Deleting a file makes its reserved blocks available again.\n");
+    printf("\nBLOCK MAP (all 100 storage blocks)\n");
+    printf("  Each symbol is one 64-byte block.\n");
+    printf("  # = reserved by a file, . = available\n");
+    printf("  Example: ###....... = blocks 0-2 reserved, 3-9 available.\n");
+    for (int start = 0; start < NUM_BLOCKS; start += 10) {
+        printf("  %02d-%02d: ", start, start + 9);
+        for (int i = start; i < start + 10; i++)
+            putchar(bitmap[i] ? '#' : '.');
+        putchar('\n');
+    }
+    printf("=========================================\n");
 }
 
 static void print_menu(void)
@@ -358,6 +462,8 @@ static void print_menu(void)
     printf("  2. Delete File\n");
     printf("  3. Write File\n");
     printf("  4. Read File\n");
+    printf("  5. List Files\n");
+    printf("  6. Disk Status\n");
     printf("  0. Exit\n");
     printf("----------------------------------------\n");
     printf("Select an option: ");
@@ -381,7 +487,7 @@ int main(void)
             break;
         }
         if (status != INPUT_OK) {
-            printf("Invalid input. Please enter a menu number from 0 to 4.\n");
+            printf("Invalid input. Please enter a menu number from 0 to 6.\n");
             continue;
         }
 
@@ -390,8 +496,10 @@ int main(void)
         case 2: delete_file(); break;
         case 3: write_file();  break;
         case 4: read_file();   break;
+        case 5: list_files();  break;
+        case 6: disk_status(); break;
         case 0: printf("Goodbye!\n"); return 0;
-        default: printf("Invalid choice. Select 0, 1, 2, 3, or 4.\n");
+        default: printf("Invalid choice. Select a number from 0 to 6.\n");
         }
     }
     return 0;
